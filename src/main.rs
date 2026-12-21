@@ -185,6 +185,26 @@ enum WriteCmd {
         emoji: String,
     },
 
+    /// Replace the text of a sent message (chat.update); same escaping as `send`.
+    ///
+    /// Only messages the token owns can be edited; thread replies have their own ts.
+    /// Attachments and files on the message are kept.
+    Edit {
+        /// Channel ID (C…/G…/D…) or #name / @user.
+        channel: String,
+        /// Message ts, e.g. 1700000000.000100.
+        ts: String,
+        /// New message text, or omit / "-" to read from stdin.
+        #[arg(allow_hyphen_values = true)]
+        text: Option<String>,
+        /// Send the text verbatim as Slack markup (no escaping at all).
+        #[arg(long)]
+        raw: bool,
+        /// Keep <!here>/<!channel>/<!everyone>/<!subteam^…> as real broadcast mentions.
+        #[arg(long)]
+        allow_broadcast: bool,
+    },
+
     /// Delete a message (chat.delete); thread replies have their own ts.
     Delete {
         /// Channel ID (C…/G…/D…) or #name / @user.
@@ -452,20 +472,18 @@ fn run() -> Result<()> {
                 raw,
                 allow_broadcast,
             } => {
-                let text = read_text(text)?;
-                let text = if raw {
-                    text
-                } else {
-                    let (escaped, neutralized) = escape_mrkdwn(&text, allow_broadcast);
-                    if !neutralized.is_empty() {
-                        eprintln!(
-                            "note: sent {} as plain text (no notification); pass --allow-broadcast to ping",
-                            neutralized.join(" ")
-                        );
-                    }
-                    escaped
-                };
+                let text = outgoing_text(read_text(text)?, raw, allow_broadcast);
                 c.send(&channel, text, thread, &file)
+            }
+            WriteCmd::Edit {
+                channel,
+                ts,
+                text,
+                raw,
+                allow_broadcast,
+            } => {
+                let text = outgoing_text(read_text(text)?, raw, allow_broadcast);
+                c.edit(&channel, &ts, &text)
             }
             WriteCmd::React { channel, ts, emoji } => c.react(&channel, &ts, &emoji),
             WriteCmd::Delete { channel, ts } => c.delete(&channel, &ts),
@@ -486,6 +504,20 @@ fn run() -> Result<()> {
 /// Case-insensitive substring test.
 fn contains_ci(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
+fn outgoing_text(text: String, raw: bool, allow_broadcast: bool) -> String {
+    if raw {
+        return text;
+    }
+    let (escaped, neutralized) = escape_mrkdwn(&text, allow_broadcast);
+    if !neutralized.is_empty() {
+        eprintln!(
+            "note: sent {} as plain text (no notification); pass --allow-broadcast to ping",
+            neutralized.join(" ")
+        );
+    }
+    escaped
 }
 
 /// Read message text from an arg, or stdin when omitted / "-".
@@ -1013,6 +1045,20 @@ impl Client {
             &[("channel", &id), ("timestamp", ts), ("name", name)],
         )?;
         out!("ok");
+        Ok(())
+    }
+
+    fn edit(&self, channel: &str, ts: &str, text: &str) -> Result<()> {
+        if text.is_empty() {
+            bail!("refusing to edit to empty text; use `scli write delete` to remove a message");
+        }
+        let id = self.resolve_channel(channel, true)?;
+        let v = self.call(
+            "chat.update",
+            &[("channel", &id), ("ts", ts), ("text", text)],
+        )?;
+        let ts = v["ts"].as_str().unwrap_or(ts);
+        out!("edited\t{id}\t{ts}");
         Ok(())
     }
 
@@ -3186,6 +3232,72 @@ mod tests {
             _ => panic!("expected write delete"),
         }
         assert!(Cli::try_parse_from(["scli", "write", "delete", "#general"]).is_err());
+    }
+
+    #[test]
+    fn edit_command_parses() {
+        let cli = Cli::try_parse_from([
+            "scli",
+            "write",
+            "edit",
+            "#general",
+            "1700000000.000100",
+            "- fixed",
+            "--raw",
+        ])
+        .unwrap();
+        match cli.cmd {
+            Cmd::Write(WriteCmd::Edit {
+                channel,
+                ts,
+                text,
+                raw,
+                allow_broadcast,
+            }) => {
+                assert_eq!(channel, "#general");
+                assert_eq!(ts, "1700000000.000100");
+                assert_eq!(text.as_deref(), Some("- fixed"));
+                assert!(raw);
+                assert!(!allow_broadcast);
+            }
+            _ => panic!("expected write edit"),
+        }
+        let cli = Cli::try_parse_from(["scli", "write", "edit", "#general", "1700000000.000100"])
+            .unwrap();
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Write(WriteCmd::Edit { text: None, .. })
+        ));
+        assert!(Cli::try_parse_from(["scli", "write", "edit", "#general"]).is_err());
+    }
+
+    #[test]
+    fn edit_calls_chat_update_with_the_new_text() {
+        let dir = scratch_dir("edit");
+        let ok = r#"{"ok":true,"channel":"C0123ABCD","ts":"1700000000.000100","text":"new"}"#;
+        let (base, rx, h) = http_server(vec![http_ok(ok)]);
+        let c = test_client(&base, &dir);
+        let text = outgoing_text("a<b & <!here>".into(), false, false);
+        c.edit("#C0123ABCD", "1700000000.000100", &text).unwrap();
+        h.join().unwrap();
+        let reqs: Vec<String> = rx.try_iter().collect();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].starts_with("POST /api/chat.update "), "{}", reqs[0]);
+        assert!(reqs[0].contains("channel=C0123ABCD"), "{}", reqs[0]);
+        assert!(reqs[0].contains("ts=1700000000.000100"), "{}", reqs[0]);
+        assert!(
+            reqs[0].contains("text=a%26lt%3Bb+%26amp%3B+%26lt%3B%21here%26gt%3B"),
+            "{}",
+            reqs[0]
+        );
+
+        let (base, rx, h) = http_server(vec![]);
+        let c = test_client(&base, &dir);
+        let err = c.edit("C0123ABCD", "1700000000.000100", "").unwrap_err();
+        h.join().unwrap();
+        assert!(err.to_string().contains("write delete"), "{err}");
+        assert_eq!(rx.try_iter().count(), 0);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -20,6 +20,7 @@ scli read search   <query> [-l N] [--sort score|timestamp]  # full-text message 
 # write tier (changes Slack or local creds)
 scli write send   <channel> [text|-] [--thread ts] [-f FILE ...] [--raw] [--allow-broadcast]
 scli write react  <channel> <ts> <emoji>
+scli write edit   <channel> <ts> [text|-] [--raw] [--allow-broadcast]  # chat.update; prints edited<TAB>ID<TAB>TS
 scli write delete <channel> <ts>                         # chat.delete; prints deleted<TAB>ID<TAB>TS
 scli write remind list                                   # DEPRECATED by Slack
 scli write remind add "text" --at "in 30 minutes"        # DEPRECATED by Slack
@@ -31,7 +32,7 @@ scli write update [--check]                              # self-update to latest
 
 `<channel>` accepts a raw ID (`C…/G…/D…`), `#name`, or `@user` (→ DM). `<user>` accepts `Uxxxx`, a `name`, or a display name. Text arguments fall back to stdin when omitted or given as `-`, and may start with a hyphen (`"- item"`, `"-1"`).
 
-Read commands never create a DM: `@user` in the read tier (and `read dm`) uses the existing DM found via `conversations.list types=im` (needs `im:read`) and fails with `no DM with @user` when there is none. Only `write send/react/delete @user` call `conversations.open`.
+Read commands never create a DM: `@user` in the read tier (and `read dm`) uses the existing DM found via `conversations.list types=im` (needs `im:read`) and fails with `no DM with @user` when there is none. Only `write send/edit/react/delete @user` call `conversations.open`.
 
 ## Sending text
 
@@ -72,6 +73,10 @@ Output is `CHANNEL_ID<TAB>CHANNEL<TAB>TS<TAB>USER<TAB>TEXT`, so a hit feeds into
 `-l` above 100 pages through the results (one request per 100 hits, capped at 1000).
 
 Requires the `search:read` scope and a user token (`xoxp-`/`xoxc-`; bot tokens cannot search). The endpoint is rate-limited (Tier 2, ~20 req/min). `scli` never sleeps or retries: on 429 it exits with code 3.
+
+## Edit
+
+`write edit` calls `chat.update` to replace a message's text, with the same escaping as `write send` (`--raw`, `--allow-broadcast`). Only messages the token owns can be edited; thread replies have their own `ts`. Files and attachments stay on the message. Empty text is refused: use `write delete` to remove a message. Slack errors (`cant_update_message`, `edit_window_closed`, `message_not_found`) are printed as-is.
 
 ## Delete
 
