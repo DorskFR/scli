@@ -56,6 +56,7 @@ scli read channels
 scli write send '#general' 'deploy finished ✅'
 echo "$REPORT" | scli write send @alice -
 scli write react '#general' 1700000000.000100 thumbsup
+scli write edit '#general' 1700000000.000100 'deploy finished ✅ (v2)'
 scli write delete '#general' 1700000000.000100
 scli read messages '#general' -l 50 | grep deploy
 scli write send '#release' 'logs attached' -f build.log
@@ -86,6 +87,7 @@ Use the `scli` CLI for Slack. `SLACK_TOKEN` is set. Every operation is under a
 `scli read channels`/`scli read users`, search with `scli read search '<query>'`
 (Slack modifiers like `in:#chan from:@user` work; exit code 3 means rate limited,
 wait before retrying), post with `scli write send`, react with `scli write react`,
+edit own messages with `scli write edit <channel> <ts> <text>`,
 delete own messages with `scli write delete <channel> <ts>`. Output is
 TAB-separated lines; empty results print nothing on stdout. Add `--json` to any
 read for one raw Slack record per line (NDJSON).
@@ -104,7 +106,7 @@ read for one raw Slack record per line (NDJSON).
 
 - Browser-session tokens expire with the Slack web session.
 - Search needs a user token and `search:read`; Slack limits it to about 20 requests per minute. No retries: exit `3`.
-- `write delete` removes only messages the token owns.
+- `write edit` and `write delete` act only on messages the token owns.
 - `read draft` composes locally and never sends (Slack has no public drafts API).
 - Reminders use an API Slack deprecated in 2023.
 
